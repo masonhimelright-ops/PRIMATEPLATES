@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Gorilla Sky Arena</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0;overflow:hidden;font:15px system-ui,sans-serif}#ui{position:fixed;left:12px;bottom:12px;background:#283052;color:#fff;padding:12px;border:2px solid #9a12ff}button{background:#9a12ff;color:#fff;border:0;padding:10px 16px;font:inherit;cursor:pointer}</style></head><body>
+<div id="ui"><button id="vr">Enter VR</button><div id="msg">Desktop preview: WASD to move, space to hop, F to close hands, drag to look.</div></div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script>
+THREE.ColorManagement.legacyMode=false;
+const T=THREE,V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
+const renderer=new T.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+renderer.outputEncoding=T.sRGBEncoding;renderer.toneMapping=T.ACESFilmicToneMapping;
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFSoftShadowMap;
+renderer.xr.enabled=true;document.body.appendChild(renderer.domElement);
+const scene=new T.Scene(),camera=new T.PerspectiveCamera(75,innerWidth/innerHeight,.05,1500),rig=new T.Group();
+rig.add(camera);scene.add(rig);scene.fog=new T.Fog(0x9fd0ff,80,420);
+
+// Sky with clouds, also used for PBR reflections
+const sky=new T.Mesh(new T.SphereGeometry(800,32,16),new T.ShaderMaterial({side:T.BackSide,fog:false,depthWrite:false,
+vertexShader:'varying vec3 p;void main(){p=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+fragmentShader:`varying vec3 p;
+float h(vec2 q){return fract(sin(dot(q,vec2(127.1,311.7)))*43758.5);}
+float n(vec2 q){vec2 i=floor(q),f=fract(q);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+1.),f.x),f.y);}
+void main(){vec3 d=normalize(p);vec3 c=mix(vec3(.65,.84,1.),vec3(.05,.42,.97),smoothstep(0.,.55,d.y));
+vec2 q=d.xz/(abs(d.y)+.18)*2.2;float f=0.,a=.5;for(int i=0;i<5;i++){f+=a*n(q);q*=2.1;a*=.5;}
+c=mix(c,vec3(1.),smoothstep(.52,.72,f)*.9);gl_FragColor=vec4(c,1.);}`}));
+scene.add(sky);
+const pm=new T.PMREMGenerator(renderer),es=new T.Scene();es.add(sky.clone());scene.environment=pm.fromScene(es,0,1,1000).texture;
+scene.add(new T.HemisphereLight(0xcfe6ff,0x6a6478,.45));
+const sun=new T.DirectionalLight(0xfff4e6,2.1);sun.position.set(12,24,10);sun.castShadow=true;
+sun.shadow.mapSize.set(4096,4096);Object.assign(sun.shadow.camera,{left:-33,right:33,top:33,bottom:-33});sun.shadow.normalBias=.03;sun.shadow.bias=-.0003;sun.shadow.radius=3;scene.add(sun);
+
+function noiseTex(base,vary,rep){const c=document.createElement('canvas');c.width=c.height=256;const g=c.getContext('2d'),d=g.createImageData(256,256);
+for(let i=0;i<d.data.length;i+=4){const v=base+(Math.random()-.5)*vary;d.data[i]=d.data[i+1]=d.data[i+2]=v;d.data[i+3]=255;}
+g.putImageData(d,0,0);const t=new T.CanvasTexture(c);t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rep,rep);return t;}
+const grain=noiseTex(128,90,2),rough=noiseTex(210,60,2);
+const pbr=(color,m=.1,r=.8,o={})=>new T.MeshStandardMaterial(Object.assign({color,metalness:m,roughness:r,envMapIntensity:.55,bumpMap:grain,bumpScale:.004,roughnessMap:rough},o));
+const dark=pbr(0x363c58,.45,.6),stone=pbr(0x8e92ad,.15,.75),glass=pbr(0x5aa8ff,.6,.1,{transparent:true,opacity:.35}),glow=pbr(0x8a10ff,0,.4,{emissive:0x8a10ff,emissiveIntensity:1.2});
+
+// Hard-surface bevelled block; solid ones become colliders
+const solids=[];
+function block(w,h,d,x,y,z,mat,solid=true){const b=Math.min(.05,w/4,h/4,d/4),s=new T.Shape();
+s.moveTo(-w/2+b,-h/2+b);s.lineTo(w/2-b,-h/2+b);s.lineTo(w/2-b,h/2-b);s.lineTo(-w/2+b,h/2-b);
+const g=new T.ExtrudeGeometry(s,{depth:d-2*b,bevelThickness:b,bevelSize:b,bevelSegments:2});g.translate(0,0,-d/2+b);
+const m=new T.Mesh(g,mat);m.position.set(x,y,z);m.castShadow=mat!==glass;m.receiveShadow=true;scene.add(m);
+if(solid)solids.push(new T.Box3(V(x-w/2,y-h/2,z-d/2),V(x+w/2,y+h/2,z+d/2)));return m;}
+const wall=(x0,z0,x1,z1)=>solids.push(new T.Box3(V(x0,-3,z0),V(x1,60,z1)));
+const IN=15,OUT=22,L=2*OUT;
+for(const s of[-1,1]){
+ block(L,.8,OUT-IN,0,-.4,s*(IN+OUT)/2,dark);block(OUT-IN,.8,2*IN,s*(IN+OUT)/2,-.4,0,dark);
+ for(const [r,len] of[[IN,2*IN],[OUT,L]]){
+  block(len,.8,.04,0,.5,s*r,glass,false);block(.04,.8,len,s*r,.5,0,glass,false);
+  block(len,.07,.1,0,.93,s*r,dark,false);block(.1,.07,len,s*r,.93,0,dark,false);
+  for(let p=-len/2;p<=len/2;p+=2){block(.1,.9,.1,p,.45,s*r,dark,false);block(.1,.9,.1,s*r,.45,p,dark,false);}}
+ // tall invisible barriers: no getting inside, no falling off
+ wall(-IN,s*IN-.15,IN,s*IN+.15);wall(s*IN-.15,-IN,s*IN+.15,IN);
+ wall(-OUT-1,s*OUT-(s<0?1:0),OUT+1,s*OUT+(s>0?1:0));wall(s*OUT-(s<0?1:0),-OUT-1,s*OUT+(s>0?1:0),OUT+1);
+ for(const t of[-1,1]){block(.6,1.1,.6,s*(OUT-.35),.55,t*(OUT-.35),dark);block(.45,.3,.45,s*(OUT-.35),1.25,t*(OUT-.35),glow);}
+}
+// 25 floating plates (scenery inside the ring)
+for(let i=-2;i<=2;i++)for(let j=-2;j<=2;j++)block(3.6,.4,3.6,i*6,-.45,j*6,stone,false);
+// Portal on the far side
+for(const s of[-1,1]){block(.8,3.2,.7,s*1.35,1.6,-OUT+.35,dark);block(.6,2.6,.6,s*2.5,1.3,-OUT+.3,dark);block(1,1.3,.5,s*3.3,.65,-OUT+.25,dark);}
+block(1.9,.45,.7,0,2.95,-OUT+.35,dark);block(1.9,2.7,.15,0,1.35,-OUT+.1,glow);
+const pl=new T.PointLight(0x9a20ff,2,8);pl.position.set(0,1.6,-OUT+1);scene.add(pl);
+
+// Unreachable procedural terrain far below
+{const g=new T.PlaneGeometry(900,900,140,140);g.rotateX(-Math.PI/2);const p=g.attributes.position,cols=[],c=new T.Color();
+for(let i=0;i<p.count;i++){const x=p.getX(i),z=p.getZ(i);let h=0,a=28,f=.012;for(let o=0;o<5;o++){h+=a*Math.sin(x*f+2*Math.sin(z*f*.7+o))*Math.cos(z*f+o*1.7);a*=.5;f*=2.1;}
+h*=Math.min(1.8,Math.hypot(x,z)/160);p.setY(i,h-75);c.set(h>30?0xf2f6ff:h>10?0x77788c:h>-12?0x4f8f4a:0x3b78b8);cols.push(c.r,c.g,c.b);}
+g.setAttribute('color',new T.Float32BufferAttribute(cols,3));g.computeVertexNormals();
+scene.add(new T.Mesh(g,new T.MeshStandardMaterial({vertexColors:true,roughness:.95})));}
+
+// Monkey: subdivided smooth meshes plus layered shell fur
+const alpha=noiseTex(128,255,5);
+const skin=pbr(0xc59a76,0,.85),black=new T.MeshStandardMaterial({color:0x100a08,roughness:.3}),brown=pbr(0x4e2618,0,.95),tan=pbr(0xb89272,0,.95);
+function furry(geo,color,len=.03){const g=new T.Group(),base=new T.Mesh(geo,color);base.castShadow=true;g.add(base);
+for(let i=1;i<=8;i++){const s=geo.clone(),p=s.attributes.position,n=s.attributes.normal,k=len*i/8;
+for(let v=0;v<p.count;v++)p.setXYZ(v,p.getX(v)+n.getX(v)*k,p.getY(v)+n.getY(v)*k-k*k*3,p.getZ(v)+n.getZ(v)*k);
+const m=color.clone();m.alphaMap=alpha;m.alphaTest=.25+i*.065;m.color.multiplyScalar(.85+i*.045);g.add(new T.Mesh(s,m));}return g;}
+function ball(parent,mat,sx,sy,sz,x,y,z,fur){const g=new T.SphereGeometry(1,32,24);g.scale(sx,sy,sz);g.computeVertexNormals();
+const m=fur?furry(g,mat,fur):new T.Mesh(g,mat);m.position.set(x,y,z);parent.add(m);return m;}
+function hand(side){const h=new T.Group(),k=-side;h.userData.f=[];ball(h,skin,.062,.029,.064,0,0,.005);
+// three jointed segments per digit, so it rests curved and curls further when squeezed
+const limb=(x0,z0,x1,z1,r,cx,cy,cz)=>{const d=V((x1-x0)*k,0,z1-z0),len=d.length()/3;d.normalize();
+const axis=d.clone().cross(V(cx*k,cy,cz).normalize()).normalize(),joints=[];let parent=h;
+for(let i=0;i<3;i++){const p=new T.Group(),rr=r*(1-i*.05),m=new T.Mesh(new T.CapsuleGeometry(rr,len,10,20),skin);
+if(i)p.position.copy(d).multiplyScalar(len);else p.position.set(x0*k,0,z0);
+m.position.copy(d).multiplyScalar(len/2);m.quaternion.setFromUnitVectors(V(0,1,0),d);m.castShadow=true;p.add(m);parent.add(p);parent=p;
+p.quaternion.setFromAxisAngle(axis,.18);joints.push(p);}
+h.userData.f.push({joints,axis,bend:cz<-.5?.35:.65});};
+limb(-.034,-.02,-.058,-.128,.025,.1,-1,-.1);limb(.018,-.025,.032,-.14,.025,0,-1,-.15);limb(.03,.025,.112,-.022,.025,-.1,-.7,-.7);return h;}
+function monkey(){const m=new T.Group(),head=new T.Group(),body=new T.Group();m.add(head,body);
+ball(head,brown,.19,.22,.19,0,0,0,.03);
+for(const s of[-1,1]){ball(head,skin,.082,.092,.05,s*.058,.015,.185);ball(head,black,.026,.042,.015,s*.058,.025,.235);ball(head,black,.009,.012,.008,s*.022,-.058,.262);}
+ball(head,skin,.125,.085,.075,0,-.075,.183);
+const smile=new T.Mesh(new T.TorusGeometry(.055,.006,8,32,2.2),black);smile.rotation.z=-Math.PI/2-1.1;smile.position.set(0,-.052,.258);head.add(smile);
+ball(body,brown,.24,.34,.19,0,-.42,0,.035);ball(body,brown,.29,.14,.17,0,-.24,0,.035);ball(body,tan,.16,.25,.07,0,-.44,.17,.012);
+return{g:m,head,body};}
+function arm(){const seg=(a,b)=>{const g=new T.CylinderGeometry(b,a,1,24,4,true);return furry(g,brown,.016);};
+const u=seg(.068,.052),l=seg(.048,.054),e=ball(new T.Group(),brown,.051,.051,.051,0,0,0,.016);scene.add(u,l,e);return{u,l,e};}
+function stretch(m,a,b){const d=b.clone().sub(a);m.position.copy(a).addScaledVector(d,.5);m.scale.y=d.length();m.quaternion.setFromUnitVectors(V(0,1,0),d.normalize());}
+function poseArm(a,s,w,side,q){const el=s.clone().lerp(w,.5).add(V(side*.12,-.04,.08).applyQuaternion(q));stretch(a.u,s,el);stretch(a.l,el,w);a.e.position.copy(el);}
+
+// Display monkey by the spawn, so you can see your model
+const statue=monkey();statue.g.position.set(2.8,.82,-20.2);wall(2.3,-20.45,3.3,-19.95);
+for(const s of[-1,1]){const a=arm(),sh=V(2.8+s*.27,.6,-20.2),w=V(2.8+s*.46,.15,-20.05),h=hand(s);h.position.copy(w);h.rotation.x=-1.2;scene.add(h);poseArm(a,sh,V(0,0,.062).applyQuaternion(h.quaternion).add(w),s,new T.Quaternion());}
+scene.add(statue.g);
+
+const me=monkey();scene.add(me.g);me.head.visible=false;
+const hands=[-1,1].map(s=>{const mesh=hand(s),c=renderer.xr.getController(s<0?0:1),grip=renderer.xr.getControllerGrip(s<0?0:1);rig.add(c,grip);scene.add(mesh);
+const h={side:s,mesh,arm:arm(),c,grip,pos:V(),anchor:V(),n:V(),prev:V(),cool:0,on:false};c.addEventListener('connected',e=>{h.side=e.data.handedness==='left'?-1:1;const fresh=hand(h.side);mesh.clear();mesh.add(...fresh.children);mesh.userData=fresh.userData;h.pad=e.data.gamepad;});return h;});
+
+// Collision: swept spheres, so nothing is skipped through
+function resolve(p,r){let normal=null;for(let k=0;k<2;k++)for(const b of solids){const c=b.clampPoint(p,V()),d=p.clone().sub(c),l=d.length();
+if(l>=r)continue;let n,push;
+if(l>1e-6){n=d.divideScalar(l);push=r-l;}else{push=1e9;for(const a of['x','y','z'])for(const s of[-1,1]){const q=(s<0?p[a]-b.min[a]:b.max[a]-p[a])+r;if(q<push){push=q;n=V();n[a]=s;}}}
+p.addScaledVector(n,push);normal=n;}return normal;}
+function sweep(from,to,r){const p=from.clone(),d=to.clone().sub(from),N=Math.max(1,Math.ceil(d.length()/(r*.5)));d.divideScalar(N);let n=null;
+for(let i=0;i<N;i++){p.add(d);n=resolve(p,r)||n;}return{p,n};}
+
+const head=V(),lastHead=V(),vel=V(),q=new T.Quaternion();let yaw=0,ready=false,grounded=false,turned=false,look=0;
+const keys={};onkeydown=e=>keys[e.code]=true;onkeyup=e=>keys[e.code]=false;
+renderer.domElement.onpointermove=e=>{if(e.buttons){yaw-=e.movementX*.004;look=Math.max(-1.3,Math.min(1.3,look-e.movementY*.004));}};
+const readHead=()=>{rig.updateMatrixWorld(true);return camera.getWorldPosition(V());};
+function move(delta){ // move the rig while head and torso stay outside solids
+const h=readHead(),torso=h.clone().add(V(0,-.45,0)),a=sweep(torso,torso.clone().add(delta),.28);
+const d=a.p.sub(torso),b=sweep(h,h.clone().add(d),.17);rig.position.add(b.p.sub(h));
+if(a.n){const into=vel.dot(a.n);if(into<0)vel.addScaledVector(a.n,-into);if(a.n.y>.7)grounded=true;}}
+function spawn(){const xr=renderer.xr.isPresenting;yaw=Math.PI;rig.rotation.y=yaw;if(!xr)camera.position.set(0,1.6,0);
+const h=readHead();rig.position.add(V(0,1.2,-OUT+1.7).sub(h));head.copy(readHead());lastHead.copy(head);vel.set(0,0,0);
+hands.forEach(x=>{x.pos.copy(head);x.on=false;});ready=true;}
+
+const hist=[];const clock=new T.Clock();let wait=0;
+renderer.setAnimationLoop(()=>{const dt=Math.min(clock.getDelta(),.033),xr=renderer.xr.isPresenting;
+if(wait>0){wait--;if(!wait)ready=false;}
+if(!ready)spawn();
+rig.rotation.y=yaw;if(!xr)camera.rotation.set(look,0,0);
+// real-world head motion is swept too
+head.copy(readHead());const s=sweep(lastHead,head,.17);rig.position.add(s.p.sub(head));head.copy(readHead());
+grounded=false;vel.y-=9.8*dt;
+if(!xr){const f=V((keys.KeyD?1:0)-(keys.KeyA?1:0),0,(keys.KeyS?1:0)-(keys.KeyW?1:0)).applyAxisAngle(V(0,1,0),yaw).multiplyScalar(3.5);vel.x=f.x;vel.z=f.z;}
+const push=V();let n=0;
+if(xr)for(const h of hands){const want=h.grip.getWorldPosition(V()),off=want.clone().sub(head);if(off.length()>1.3)want.copy(head).add(off.setLength(1.3));
+ // how fast your real hand is lifting off the surface it holds
+ const away=h.grip.position.clone().sub(h.prev).applyAxisAngle(V(0,1,0),yaw).dot(h.n)/Math.max(dt,.001);h.prev.copy(h.grip.position);h.cool-=dt;
+ if(h.on){const d=want.clone().sub(h.anchor);
+  if(d.dot(h.n)>-.01||away>.2||d.length()>.45){h.on=false;h.cool=.1;} // lifting, barely touching or over-reaching lets go
+  else{push.sub(d);n++;h.pos.copy(h.anchor);continue;}}
+ const r=sweep(h.pos,want,.06);h.pos.copy(r.p);
+ if(h.cool<=0&&r.n&&want.clone().sub(r.p).dot(r.n)<-.01){h.on=true;h.anchor.copy(r.p);h.n.copy(r.n);if(h.pad&&h.pad.hapticActuators&&h.pad.hapticActuators[0])h.pad.hapticActuators[0].pulse(.3,20);}}
+if(n){const d=push.divideScalar(n).clampLength(0,5*dt),before=rig.position.clone();move(d);vel.copy(rig.position).sub(before).divideScalar(dt).clampLength(0,5);hist.push(vel.clone());if(hist.length>6)hist.shift();}
+else{ // on release, launch with the strength of your whole swing
+ if(hist.length){const sum=V();hist.forEach(v=>sum.add(v));vel.copy(sum.multiplyScalar(1/hist.length)).clampLength(0,5);hist.length=0;}
+ move(vel.clone().multiplyScalar(dt));}
+if(grounded&&!n){const k=Math.exp(-3*dt);vel.x*=k;vel.z*=k;if(!xr&&keys.Space)vel.y=4;}
+head.copy(readHead());lastHead.copy(head);if(head.y<-8)ready=false;
+// right stick snap turn around your head
+for(const h of hands)if(h.side>0&&h.pad){const x=h.pad.axes[2]||0;
+ if(Math.abs(x)>.7&&!turned){const a=-Math.sign(x)*Math.PI/6;rig.position.sub(head).applyAxisAngle(V(0,1,0),a).add(head);yaw+=a;rig.rotation.y=yaw;turned=true;hist.length=0;for(const o of hands){const t=o.pos.clone().sub(head).applyAxisAngle(V(0,1,0),a).add(head);o.pos.copy(sweep(head,t,.06).p);o.mesh.position.copy(o.pos);o.on=false;o.cool=.15;}}if(Math.abs(x)<.3)turned=false;}
+// player model
+camera.getWorldQuaternion(q);const e=new T.Euler().setFromQuaternion(q,'YXZ'),bq=new T.Quaternion().setFromAxisAngle(V(0,1,0),e.y);
+me.head.position.copy(head);me.head.quaternion.copy(bq);me.body.position.copy(head).add(V(0,0,.14).applyQuaternion(bq));me.body.quaternion.copy(bq).multiply(new T.Quaternion().setFromAxisAngle(V(0,1,0),Math.PI));
+me.head.quaternion.multiply(new T.Quaternion().setFromAxisAngle(V(0,1,0),Math.PI));
+for(const h of hands){
+ if(xr){h.c.getWorldQuaternion(h.mesh.quaternion);h.mesh.position.copy(h.pos);}
+ else{h.mesh.position.copy(head).add(V(h.side*.35,-.45,-.55).applyQuaternion(bq));h.mesh.quaternion.copy(bq);}
+ const b=h.pad?h.pad.buttons:[],val=i=>b[i]?b[i].value:0,thumb=[3,4,5].some(i=>b[i]&&(b[i].touched||b[i].pressed))?1:0;
+ [val(1),val(0),thumb].forEach((v,i)=>{const d=h.mesh.userData.f[i];const c=!xr&&keys.KeyF?1:v;for(const p of d.joints)p.quaternion.setFromAxisAngle(d.axis,.18+c*d.bend);});
+ poseArm(h.arm,head.clone().add(V(h.side*.27,-.24,.12).applyQuaternion(bq)),V(0,0,.062).applyQuaternion(h.mesh.quaternion).add(h.mesh.position),h.side,bq);}
+renderer.render(scene,camera);});
+
+const btn=document.getElementById('vr'),msg=document.getElementById('msg');
+btn.onclick=async()=>{try{const ses=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']});
+ses.addEventListener('end',()=>{camera.position.set(0,1.6,0);camera.rotation.set(0,0,0);ready=false;});
+await renderer.xr.setSession(ses);ready=true;wait=10;}catch(e){msg.textContent='VR could not start. Open this file over https in your headset browser.';}};
+onresize=()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);};
+</script></body></html>
